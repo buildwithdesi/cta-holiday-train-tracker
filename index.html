@@ -52,6 +52,13 @@ header.site{position:sticky;top:0;z-index:600;background:var(--bg);border-bottom
 .santa-main{flex:1;min-width:0}
 .santa-stop{font-weight:700;font-size:clamp(1.7rem,6vw,2.75rem);line-height:.98;letter-spacing:-.03em;color:var(--ink)}
 .santa-sub{font-family:"JetBrains Mono",monospace;font-weight:500;font-size:.8rem;color:var(--ink-2);margin-top:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.santa-count{font-family:"JetBrains Mono",monospace;font-weight:700;font-size:1.05rem;color:var(--santa);margin-top:9px;letter-spacing:.02em}
+.santa-count .sc-label{color:var(--ink-2);font-weight:500;font-size:.72rem;text-transform:uppercase;letter-spacing:.09em;margin-right:9px}
+.detail-list{border-top:1px solid var(--rule)}
+.d-row{display:flex;align-items:baseline;gap:14px;padding:9px 0;border-bottom:1px solid rgba(244,245,247,.06)}
+.d-label{font-family:"JetBrains Mono",monospace;font-size:.7rem;font-weight:500;text-transform:uppercase;letter-spacing:.09em;color:var(--ink-3);min-width:78px;flex:none}
+.d-val{font-weight:500;font-size:.92rem;min-width:0}
+.d-val .arr{color:var(--ink-2);padding:0 2px}
 .alert-line{display:none;margin-top:12px;font-size:.86rem;color:var(--ink-2)}
 .alert-line.show{display:block}
 .alert-line b{color:var(--ink);font-weight:600}
@@ -135,6 +142,7 @@ footer a{color:var(--ink-3)}
       <div class="santa-main">
         <div class="santa-stop" id="santaStop">Finding Santa…</div>
         <div class="santa-sub" id="santaSub"></div>
+        <div class="santa-count" id="santaCount" aria-label="Countdown to the next Holiday Train departure"></div>
       </div>
     </div>
     <p class="alert-line" id="alertLine" role="status"></p>
@@ -149,8 +157,8 @@ footer a{color:var(--ink-3)}
 
   <section class="sched" aria-label="Schedule">
     <div class="daystrip" id="daystrip" role="group" aria-label="Run days"></div>
+    <div class="detail-list" id="detailList"></div>
     <div class="time-list" id="timeList"></div>
-    <button type="button" class="all-times" id="allTimes" hidden>All times</button>
     <p class="feed-fresh" id="liveUpdated"></p>
   </section>
 
@@ -567,8 +575,7 @@ function markTodayChip(){
     if (slot) slot.innerHTML = d.iso === todayIso ? '<span class="d-today" aria-label="Today"></span>' : "";
   });
 }
-var timeList = document.getElementById("timeList"), allTimesBtn = document.getElementById("allTimes");
-allTimesBtn.addEventListener("click", function(){ expanded = !expanded; renderSchedule(); });
+var timeList = document.getElementById("timeList");
 function mergedRows(d){
   var rows = [];
   var legs = d.displayLegs || d.legs;
@@ -576,11 +583,6 @@ function mergedRows(d){
     var hm = leg.t.split(":");
     rows.push({ kind:"leg", idx:i, mins:parseInt(hm[0],10) * 60 + parseInt(hm[1],10), time:fmtTime(leg.t),
       html: esc(leg.from) + ' <span class="arr">→</span> ' + esc(leg.to) + (leg.note ? ' <span class="t-photos">· ' + esc(leg.note) + '</span>' : "") });
-  });
-  (d.photos || []).forEach(function(ph){
-    var startStr = ph.time.split(" to ")[0];
-    rows.push({ kind:"photo", idx:-1, mins:parse12(startStr), time:ph.time,
-      html: esc(ph.place) + ' <span class="t-photos">· photos</span>' });
   });
   rows.sort(function(a, b){ return a.mins - b.mins; });
   return rows;
@@ -590,22 +592,16 @@ function renderSchedule(){
   var rows = mergedRows(d);
   var now = chiNow(), isToday = d.iso === isoOf(now);
   var nowMin = now.getHours() * 60 + now.getMinutes();
-  var startIdx = 0;
-  if (isToday && !expanded){
-    for (var i = 0; i < rows.length; i++){ if (rows[i].mins >= nowMin - 30){ startIdx = i; break; } if (i === rows.length - 1) startIdx = 0; }
-  }
-  var visible = expanded ? rows : rows.slice(startIdx, startIdx + 3);
-  var html = visible.map(function(r){
+  /* Full departure list is the default view — every leg, no expander. */
+  var html = rows.map(function(r){
     var pastCls = isToday && r.mins < nowMin - 30 ? " past" : "";
     return '<div class="t-row' + pastCls + '" data-leg="' + r.idx + '"><span class="t-time">' + esc(r.time) + '</span><span class="t-what">' + r.html + '</span></div>';
   }).join("");
   if (d.note) html += '<div class="t-note">' + esc(d.note) + '</div>';
   timeList.innerHTML = html;
-  var hasMore = rows.length > visible.length || expanded;
-  allTimesBtn.hidden = rows.length <= 3;
-  if (rows.length > 3) allTimesBtn.textContent = expanded ? "Fewer" : "All times";
   applyLineEmphasis();
   renderAlertLine();
+  if (typeof renderDetail === "function") renderDetail();
 }
 function selectDay(idx){
   selected = idx;
@@ -619,6 +615,7 @@ markTodayChip();
 var LIVE_URL = "live.json";
 var LIVE_URL_FALLBACK = "https://raw.githubusercontent.com/buildwithdesi/cta-holiday-train-tracker/main/live.json";
 var liveData = null;
+var liveCounts = null;         /* {trains, canceled} — rail trains live + canceled trips from the latest live.json */
 var liveStale = "boot";        /* fresh | aging | paused | hidden | error */
 var vehicles = {};
 var lastSantaPos = null, lastLivePts = [];
@@ -719,9 +716,10 @@ function renderFeedStatus(){
   if (!upd) return;
   if (!liveData){ upd.textContent = ""; return; }
   var when = new Date((liveData.generated_at || 0) * 1000).toLocaleTimeString("en-US", { timeZone:"America/Chicago", hour:"numeric", minute:"2-digit" });
-  if (liveStale === "fresh" || liveStale === "aging") upd.textContent = "Updated " + when + " CT";
-  else if (liveStale === "paused") upd.textContent = "Live paused · " + when + " CT";
-  else if (liveStale === "hidden") upd.textContent = "Schedule only · " + when + " CT";
+  var counts = liveCounts ? liveCounts.trains + " trains live · " + liveCounts.canceled + " canceled · " : "";
+  if (liveStale === "fresh" || liveStale === "aging") upd.textContent = counts + "Updated " + when + " CT";
+  else if (liveStale === "paused") upd.textContent = counts + "Live paused · " + when + " CT";
+  else if (liveStale === "hidden") upd.textContent = counts + "Schedule only · " + when + " CT";
   else upd.textContent = "";
 }
 function fetchLiveJson(url){
@@ -736,6 +734,8 @@ function pollLive(){
     if (!j || typeof j.generated_at !== "number") throw new Error("bad live.json");
     var prevGen = liveData ? liveData.generated_at : 0;
     liveData = j;
+    liveCounts = { trains:(j.vehicles || []).filter(function(v){ return v && typeof TRACKS !== "undefined" && TRACKS[v.route]; }).length,
+                   canceled:(j.canceled || []).length };
     liveStale = staleLevel(Math.floor(Date.now() / 1000) - j.generated_at);
     if (j.generated_at !== prevGen && liveStale !== "hidden") ingestVehicles(j.vehicles || []);
     if (liveStale === "hidden") vehicles = {};
@@ -920,6 +920,126 @@ function frame(ts){
   if (!lastDraw || ts - lastDraw > 120){ drawLive(); lastDraw = ts; }
   requestAnimationFrame(frame);
 }
+/* ============ Countdown timer + detail rows (restored detail, no boxes) ============
+   Countdown: live HH:MM:SS ticking via setInterval to the next Holiday Train
+   departure for the selected day; if that day's runs are done (or it is a past
+   day), it targets the next upcoming run anywhere. While Santa is on a run it
+   counts to the next departure, or to the current leg's arrival when no leg
+   follows. Detail rows are plain hairline text rows: Now (current leg with
+   last/next stop), Next run, and the day's full Santa photo windows. */
+function legStops(leg, frac){
+  var pos = legPointAt(leg, frac); if (!pos) return null;
+  var list = stationsAlong(pos.seg);
+  if (!list.length) return { at:null, last:null, next:null };
+  var dir = pos.seg.s1 >= pos.seg.s0 ? 1 : -1;
+  var at = null, last = null, next = null;
+  list.forEach(function(st){
+    var rel = (st.s - pos.s) * dir;   /* >0 ahead, <0 behind */
+    var dist = Math.abs(st.s - pos.s);
+    if (dist <= 160){ if (!at || dist < Math.abs(at.s - pos.s)) at = st; }
+    else if (rel < 0){ if (!last || rel > (last.s - pos.s) * dir) last = st; }
+    else if (!next || rel < (next.s - pos.s) * dir) next = st;
+  });
+  return { at:at, last:last, next:next };
+}
+function firstFutureLeg(day, now){
+  for (var i = 0; i < day.legs.length; i++){
+    var s = dayDate(day.iso, day.legs[i].t);
+    if (s.getTime() > now.getTime()) return { time:s, leg:day.legs[i], day:day, label:"Next departure in" };
+  }
+  return null;
+}
+function nextDeparture(now){
+  var todayIso = isoOf(now), d = DAYS[selected];
+  if (d.continuous){
+    var cStart = dayDate(d.iso, d.start), cEnd = dayDate(d.iso, d.end);
+    if (now < cStart) return { time:cStart, leg:d.legs[0], day:d, label:"Next departure in" };
+    if (now <= cEnd) return { time:cEnd, leg:d.legs[d.legs.length - 1], day:d, label:"Last train in" };
+  } else if (d.iso === todayIso){
+    for (var i = 0; i < d.legs.length; i++){
+      var s = dayDate(d.iso, d.legs[i].t), e = new Date(s.getTime() + d.legs[i].dur * 60000);
+      if (now >= s && now < e){
+        if (i + 1 < d.legs.length) return { time:dayDate(d.iso, d.legs[i + 1].t), leg:d.legs[i + 1], day:d, label:"Next departure in" };
+        return { time:e, leg:d.legs[i], day:d, label:"Arrives " + d.legs[i].to + " in" };
+      }
+    }
+    var f = firstFutureLeg(d, now); if (f) return f;
+  } else if (d.iso > todayIso){
+    return { time:dayDate(d.iso, d.legs[0].t), leg:d.legs[0], day:d, label:"Next departure in" };
+  }
+  /* Selected day is done or past: fall forward to the next upcoming run. */
+  for (var j = 0; j < DAYS.length; j++){
+    var dj = DAYS[j];
+    if (dj.iso < todayIso) continue;
+    if (dj.iso === todayIso){
+      if (dj.continuous){
+        var s2 = dayDate(dj.iso, dj.start), e2 = dayDate(dj.iso, dj.end);
+        if (now < s2) return { time:s2, leg:dj.legs[0], day:dj, label:"Next departure in" };
+        if (now <= e2) return { time:e2, leg:dj.legs[dj.legs.length - 1], day:dj, label:"Last train in" };
+        continue;
+      }
+      var fj = firstFutureLeg(dj, now); if (fj) return fj;
+    } else {
+      return { time:dayDate(dj.iso, dj.legs[0].t), leg:dj.legs[0], day:dj, label:"Next departure in" };
+    }
+  }
+  return null;
+}
+var santaCountEl = document.getElementById("santaCount");
+var lastCountStr = "";
+function updateCountdown(){
+  if (!santaCountEl) return;
+  var now = chiNow();
+  var nd = nextDeparture(now);
+  var html = nd
+    ? '<span class="sc-label">' + esc(nd.label) + '</span>' + fmtCountdown(nd.time.getTime() - now.getTime())
+    : '<span class="sc-label">Season</span>wrapped';
+  if (html !== lastCountStr){ santaCountEl.innerHTML = html; lastCountStr = html; }
+}
+var detailEl = document.getElementById("detailList");
+var lastDetailSig = "";
+function renderDetail(){
+  if (!detailEl) return;
+  var now = chiNow(), todayIso = isoOf(now), d = DAYS[selected];
+  var rows = [], sig = selected + "|" + d.iso;
+  var st = computeState(now);
+  if (st.santa.mode === "moving" && st.santa.day === d){
+    var leg = st.santa.leg, stops = legStops(leg, st.santa.frac);
+    var routeName = ROUTE_NAME[(legPointAt(leg, st.santa.frac) || {}).route] || (leg.color + " Line");
+    var stopTxt = "";
+    if (stops){
+      if (stops.at) stopTxt = " · at " + stops.at.name;
+      else {
+        if (stops.last) stopTxt += " · last " + stops.last.name;
+        if (stops.next) stopTxt += " · next " + stops.next.name;
+        if (!stops.last && !stops.next) stopTxt = " · bound for " + leg.to;
+      }
+    }
+    rows.push({ label:"Now", html: esc(routeName) + ' <span class="arr">→</span> ' + esc(leg.to) + esc(stopTxt) });
+    sig += "|now|" + (stops && stops.at ? stops.at.name : "") + "|" + (stops && stops.last ? stops.last.name : "") + "|" + (stops && stops.next ? stops.next.name : "");
+  }
+  var nd = nextDeparture(now);
+  if (nd){
+    var whenTxt = nd.day.iso === todayIso ? fmtTime(nd.leg.t) : nd.day.dow + " " + nd.day.label + " · " + fmtTime(nd.leg.t);
+    rows.push({ label:"Next run", html: esc(nd.day.title) + " · " + esc(nd.leg.from) + ' <span class="arr">→</span> ' + esc(nd.leg.to) + " · departs " + esc(whenTxt) });
+    sig += "|next|" + nd.day.iso + "|" + nd.leg.t + "|" + nd.leg.from;
+  } else {
+    rows.push({ label:"Next run", html: "Season wrapped" });
+    sig += "|next|none";
+  }
+  (d.photos || []).forEach(function(ph){
+    rows.push({ label:"Photos", html: esc(ph.place) + " · " + esc(ph.time) });
+    sig += "|ph|" + ph.place;
+  });
+  if (sig === lastDetailSig) return;
+  lastDetailSig = sig;
+  detailEl.innerHTML = rows.map(function(r){
+    return '<div class="d-row"><span class="d-label">' + esc(r.label) + '</span><span class="d-val">' + r.html + '</span></div>';
+  }).join("");
+}
+updateCountdown();
+setInterval(function(){ updateCountdown(); renderDetail(); }, 250);
+
 renderSchedule();
 requestAnimationFrame(frame);
 
