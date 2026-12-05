@@ -1,0 +1,30 @@
+name: CTA GTFS live data
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install gtfs-realtime-bindings
+      - name: Fetch live feeds
+        env:
+          CTA_GTFS_KEY: ${{ secrets.CTA_GTFS_KEY }}
+        run: python3 scripts/fetch_live.py
+      - name: Commit live.json if changed
+        run: |
+          git config user.name "gtfs-bot"
+          git config user.email "gtfs-bot@users.noreply.github.com"
+          git add live.json
+          git diff --cached --quiet || git commit -m "live data update"
+          git push
