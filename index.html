@@ -156,9 +156,9 @@ header.site::after{content:"";position:absolute;left:0;right:0;bottom:-8px;heigh
 .garland .g-wire path{fill:none;stroke:#26331f;stroke-width:1.6;vector-effect:non-scaling-stroke}
 .bulb{position:absolute;top:9px;width:9px;height:13px;margin-left:-4.5px;border-radius:50% 50% 50% 50%/40% 40% 62% 62%;
   background:radial-gradient(circle at 35% 30%,rgba(255,255,255,.75) 0 18%,transparent 40%),var(--c);
-  box-shadow:0 0 6px 1px var(--c),0 0 18px 3px var(--c);animation:twinkle 2.8s ease-in-out infinite;animation-delay:var(--d);transform:rotate(var(--r))}
+  box-shadow:0 0 6px 1px var(--c),0 0 18px 3px var(--c);will-change:opacity;animation:twinkle 2.8s ease-in-out infinite;animation-delay:var(--d);transform:rotate(var(--r))}
 .bulb::before{content:"";position:absolute;left:1.5px;top:-4px;width:6px;height:5px;border-radius:1px;background:#4a4f45}
-@keyframes twinkle{0%,100%{opacity:1}48%{opacity:.3;box-shadow:0 0 3px 0 var(--c)}56%{opacity:.4}}
+@keyframes twinkle{0%,100%{opacity:1}48%{opacity:.35}56%{opacity:.45}}
 .lights{position:absolute;left:0;right:0;top:calc(100% + 7px)}
 .sched-garland{margin:0 -4px -12px}
 .chase-garland{margin:0 -4px -10px}
@@ -1158,59 +1158,82 @@ setInterval(function(){ updateCountdown(); renderDetail(); }, 250);
 renderSchedule();
 requestAnimationFrame(frame);
 
-/* ============ Snow: full page, three depths, big flakes drawn as six-arm crystals. Off under reduced motion. ============ */
+/* ============ Snow: full page, three depths, big flakes are six-arm crystals.
+   Perf: every flake shape is drawn ONCE to a tiny sprite (glow baked in), then each
+   frame is only cheap drawImage calls. No shadowBlur or path stroking per frame.
+   Capped at ~30 fps, low DPR, paused when the tab is hidden. Off under reduced motion. ============ */
 (function(){
   var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   var cv = document.getElementById("skySnow");
   if (reduced || !cv) return;
-  var ctx = cv.getContext("2d"), flakes = [], W = 0, H = 0, running = true, last = 0, wind = 0, t = 0;
+  var ctx = cv.getContext("2d", { alpha:true }), flakes = [], W = 0, H = 0, running = true, last = 0, wind = 0, t = 0;
   var mobile = Math.min(window.innerWidth, window.screen.width) < 640;
-  var N = mobile ? 55 : 110;
+  var N = mobile ? 38 : 75, DPR = Math.min(1.25, window.devicePixelRatio || 1);
   function size(){
-    var dpr = Math.min(2, window.devicePixelRatio || 1);
     W = window.innerWidth; H = window.innerHeight;
-    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   }
   size(); window.addEventListener("resize", size);
+  /* sprite cache: 4 dot sizes + 3 crystal sizes, rendered once at 2x */
+  function sprite(px, draw){
+    var c = document.createElement("canvas"), k = 2; c.width = c.height = Math.ceil(px * k);
+    var g = c.getContext("2d"); g.scale(k, k); g.translate(px / 2, px / 2); draw(g); return { c:c, s:px };
+  }
+  var DOTS = [1, 1.6, 2.3, 3].map(function(r){
+    return sprite(r * 4, function(g){
+      var gr = g.createRadialGradient(0, 0, 0, 0, 0, r * 2);
+      gr.addColorStop(0, "rgba(255,255,255,1)"); gr.addColorStop(.45, "rgba(255,255,255,.9)"); gr.addColorStop(1, "rgba(255,255,255,0)");
+      g.fillStyle = gr; g.beginPath(); g.arc(0, 0, r * 2, 0, 6.283); g.fill();
+    });
+  });
+  var CRYSTALS = [3.4, 4.2, 5].map(function(r){
+    var L = r * 1.7;
+    return sprite(L * 2 + 8, function(g){
+      g.strokeStyle = "#fff"; g.lineWidth = Math.max(.8, r * .22); g.lineCap = "round";
+      g.shadowColor = "rgba(179,221,242,.85)"; g.shadowBlur = 5;
+      for (var k = 0; k < 6; k++){
+        g.rotate(Math.PI / 3); g.beginPath();
+        g.moveTo(0, 0); g.lineTo(0, -L);
+        g.moveTo(0, -L * .55); g.lineTo(L * .28, -L * .78);
+        g.moveTo(0, -L * .55); g.lineTo(-L * .28, -L * .78);
+        g.stroke();
+      }
+    });
+  });
   function spawn(f, top){
-    var z = Math.random();                       // 0 = far, 1 = near
-    f.x = Math.random() * W; f.y = top ? -10 : Math.random() * H;
-    f.z = z; f.r = .7 + z * z * 4.2; f.v = .25 + z * 1.1; f.ph = Math.random() * 6.28;
-    f.o = .25 + z * .6; f.rot = Math.random() * 6.28; f.spin = (Math.random() - .5) * .02;
-    f.crystal = f.r > 3; return f;
+    var z = Math.random();
+    f.x = Math.random() * W; f.y = top ? -12 : Math.random() * H;
+    f.z = z; f.v = .25 + z * 1.1; f.ph = Math.random() * 6.28; f.o = .3 + z * .6;
+    f.rot = Math.random() * 6.28; f.spin = (Math.random() - .5) * .02;
+    f.crystal = z > .82;
+    f.sp = f.crystal ? CRYSTALS[Math.min(2, Math.floor((z - .82) / .06))] : DOTS[Math.min(3, Math.floor(z * 4))];
+    return f;
   }
   for (var i = 0; i < N; i++) flakes.push(spawn({}, false));
-  document.addEventListener("visibilitychange", function(){ running = !document.hidden; if (running) requestAnimationFrame(tick); });
-  function crystal(f){
-    ctx.save(); ctx.translate(f.x, f.y); ctx.rotate(f.rot);
-    ctx.strokeStyle = "rgba(255,255,255," + f.o + ")"; ctx.lineWidth = Math.max(.8, f.r * .22); ctx.lineCap = "round";
-    ctx.shadowColor = "rgba(179,221,242,.8)"; ctx.shadowBlur = 6;
-    var L = f.r * 1.7;
-    for (var k = 0; k < 6; k++){
-      ctx.rotate(Math.PI / 3);
-      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -L);
-      ctx.moveTo(0, -L * .55); ctx.lineTo(L * .28, -L * .78);
-      ctx.moveTo(0, -L * .55); ctx.lineTo(-L * .28, -L * .78);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
+  document.addEventListener("visibilitychange", function(){ running = !document.hidden; if (running){ last = 0; requestAnimationFrame(tick); } });
   function tick(ts){
     if (!running) return;
-    if (ts - last > 30){
-      var dt = Math.min(3, (ts - last) / 16.7); last = ts; t += .004 * dt;
+    if (ts - last > 32){
+      var dt = last ? Math.min(3, (ts - last) / 16.7) : 1; last = ts; t += .004 * dt;
       wind = Math.sin(t) * .6 + Math.sin(t * 2.7) * .25;
       ctx.clearRect(0, 0, W, H);
       for (var i = 0; i < flakes.length; i++){
-        var f = flakes[i];
-        f.y += f.v * dt; f.ph += .02 * dt; f.rot += f.spin * dt;
+        var f = flakes[i], sp = f.sp, h = sp.s / 2;
+        f.y += f.v * dt; f.ph += .02 * dt;
         f.x += (wind * (.4 + f.z) + Math.sin(f.ph) * .35) * dt;
-        if (f.y > H + 10 || f.x < -20 || f.x > W + 20) spawn(f, true);
-        if (f.crystal){ crystal(f); continue; }
-        ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, 6.283);
-        ctx.fillStyle = "rgba(255,255,255," + f.o + ")"; ctx.fill();
+        if (f.y > H + 12 || f.x < -20 || f.x > W + 20){ spawn(f, true); continue; }
+        ctx.globalAlpha = f.o;
+        if (f.crystal){
+          f.rot += f.spin * dt;
+          ctx.setTransform(DPR, 0, 0, DPR, f.x * DPR, f.y * DPR); ctx.rotate(f.rot);
+          ctx.drawImage(sp.c, -h, -h, sp.s, sp.s);
+          ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+        } else {
+          ctx.drawImage(sp.c, f.x - h, f.y - h, sp.s, sp.s);
+        }
       }
+      ctx.globalAlpha = 1;
     }
     requestAnimationFrame(tick);
   }
