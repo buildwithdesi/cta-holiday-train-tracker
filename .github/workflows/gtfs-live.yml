@@ -1,13 +1,16 @@
 name: CTA GTFS live data
 
+# GitHub's cron never fired for this repo, so each run now loops for ~5h50m,
+# refreshing live.json every 5 minutes, then starts the next run itself.
+# Cron stays as a backup starter. Public repo, so runner minutes are free.
 on:
   schedule:
-    # Offset off the :00/:05 rush; GitHub drops many top-of-hour scheduled runs.
     - cron: "2-59/5 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: gtfs-live
@@ -16,23 +19,35 @@ concurrency:
 jobs:
   fetch:
     runs-on: ubuntu-latest
+    timeout-minutes: 358
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install gtfs-realtime-bindings
-      - name: Fetch live feeds
+      - name: Refresh live.json every 5 minutes
         env:
           CTA_GTFS_KEY: ${{ secrets.CTA_GTFS_KEY }}
-        run: python3 scripts/fetch_live.py
-      - name: Commit live.json if changed
         run: |
           git config user.name "gtfs-bot"
           git config user.email "gtfs-bot@users.noreply.github.com"
-          git add live.json
-          git diff --cached --quiet && exit 0
-          git commit -m "live data update"
-          # Rebase first so a page commit made during the run does not reject the push.
-          git pull --rebase origin main
-          git push
+          end=$(( $(date +%s) + 350*60 ))
+          while [ "$(date +%s)" -lt "$end" ]; do
+            git pull -q --rebase origin main || true
+            if python3 scripts/fetch_live.py; then
+              git add live.json
+              if ! git diff --cached --quiet; then
+                git commit -q -m "live data update"
+                git pull -q --rebase origin main && git push -q || echo "push failed, retry next cycle"
+              fi
+            else
+              echo "fetch failed, retry next cycle"
+            fi
+            sleep 300
+          done
+      - name: Start the next run
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run gtfs-live.yml --ref main
